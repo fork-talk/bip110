@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BIP-110 Technical Review - Fork Talk</title>
+  <meta name="description" content="Deep technical review of BIP-110 (Reduced Data Temporary Softfork) - how 7 heuristics filter non-financial data from Bitcoin blocks">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="BIP-110 Technical Review - 7 Heuristics That Filter Non-Financial Data">
+  <meta property="og:description" content="Deep technical review of BIP-110 (RDTS) - how each heuristic works, what attacks it prevents, and the code that enforces it">
+  <meta property="og:url" content="https://fork-talk.github.io/bip110/">
+  <meta property="og:image" content="https://fork-talk.github.io/bip110/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:site_name" content="Fork Talk">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="BIP-110 Technical Review - 7 Heuristics That Filter Non-Financial Data">
+  <meta name="twitter:description" content="Deep technical review of BIP-110 (RDTS) - how each heuristic works, what attacks it prevents, and the code that enforces it">
+  <meta name="twitter:image" content="https://fork-talk.github.io/bip110/og-image.png">
+
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔬</text></svg>">
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <nav>
+    <div class="nav-inner">
+      <a class="nav-logo" href="https://fork-talk.github.io/">
+        <img src="logo.png" alt="" class="nav-mark">
+        <span>Fork Talk</span>
+      </a>
+      <div class="nav-links">
+        <a href="https://fork-talk.github.io/faq/">FAQ</a>
+        <a href="https://fork-talk.github.io/bip110-monitor/">Monitor</a>
+        <a class="nav-gh" href="https://github.com/fork-talk/bip110">
+          <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+          Source
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="eyebrow"><span class="dot"></span> Technical Review</div>
+      <h1>BIP-110: <em>7 Heuristics</em> That Filter Non-Financial Data</h1>
+      <p class="sub">How the Reduced Data Temporary Softfork identifies and blocks data embedding attacks across every Bitcoin script type - with code-level evidence from the shipped Knots implementation.</p>
+    </div>
+  </section>
+
+  <!-- Overview -->
+  <section id="overview">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Overview</div>
+        <h2>What BIP-110 does</h2>
+      </div>
+      <div class="prose">
+        <p>BIP-110 introduces a temporary soft fork that restricts transaction patterns primarily used for data embedding rather than financial transfers. It targets the specific script features exploited by Ordinals inscriptions, Runes, and other non-financial uses that have consumed <strong>41% of block space</strong> over the last 90 days.</p>
+        <p>The filtering is implemented through 7 consensus-level heuristics, each closing a distinct data embedding vector. Together, simulations show they achieve a <strong>99% reduction</strong> in non-financial transactions with <strong>99.95% accuracy</strong> and zero legitimate smart contracts blocked.</p>
+        <p>The rules are enforced via a new script verification flag, <code>SCRIPT_VERIFY_REDUCED_DATA</code> (bit 21), which is activated through a modified BIP9 deployment with a 55% threshold and auto-expiry after approximately one year.</p>
+      </div>
+
+      <div class="summary-grid">
+        <div class="summary-card">
+          <span class="summary-num">7</span>
+          <span class="summary-label">Heuristics</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-num">99%</span>
+          <span class="summary-label">Spam filtered</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-num">99.95%</span>
+          <span class="summary-label">Accuracy</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-num">0</span>
+          <span class="summary-label">Legit contracts blocked</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 1 -->
+  <section id="h1" class="alt">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">1</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Output Script Size Limit</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Data can be embedded directly in output scripts (scriptPubKey). Any script larger than a standard payment type is almost certainly carrying non-financial data. Standard payments are compact: P2PKH (25 bytes), P2SH (23 bytes), P2WPKH (22 bytes), P2WSH (34 bytes), P2TR (34 bytes).</p>
+          <h3>The defense</h3>
+          <p>BIP-110 limits output scripts to <strong>34 bytes</strong> for regular outputs and <strong>83 bytes</strong> for OP_RETURN outputs. The 34-byte limit accommodates the largest standard payment type (P2WSH/P2TR at 34 bytes). The 83-byte OP_RETURN limit preserves the pre-Core-v30 data carrier policy.</p>
+          <h3>What it catches</h3>
+          <p>Any attempt to embed data in oversized output scripts. This was a common vector before witness data became the preferred method. The 83-byte OP_RETURN limit reverses Core v30's 1,250x increase (from 80 bytes to ~100 KB) at the consensus level.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">consensus/consensus.h</div>
+          <pre><code>static constexpr unsigned int
+  MAX_OUTPUT_SCRIPT_SIZE{34};
+static constexpr unsigned int
+  MAX_OUTPUT_DATA_SIZE{83};</code></pre>
+          <div class="code-title">consensus/tx_verify.cpp</div>
+          <pre><code>for (const auto& txout : tx.vout) {
+  if (txout.scriptPubKey.empty())
+    continue;
+  const auto limit =
+    (txout.scriptPubKey[0] == OP_RETURN)
+      ? MAX_OUTPUT_DATA_SIZE
+      : MAX_OUTPUT_SCRIPT_SIZE;
+  if (txout.scriptPubKey.size() > limit)
+    return state.Invalid(...,
+      "bad-txns-vout-script-toolarge");
+}</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 2 -->
+  <section id="h2">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">2</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Data Push Size Limit</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Ordinals inscriptions embed arbitrary data (images, video, code) as large witness pushes - up to 520 bytes per push, with multiple pushes per transaction. This is the primary data embedding method, responsible for the majority of non-financial block space usage since February 2023.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 reduces the maximum data push size from <strong>520 bytes to 256 bytes</strong> in both script evaluation and witness stack validation. The 256-byte limit is sufficient for all legitimate cryptographic operations (signatures, public keys, hash preimages) while making bulk data embedding impractical.</p>
+          <h3>What it catches</h3>
+          <p>Any inscription or data blob that relies on pushes larger than 256 bytes. This directly targets the Ordinals inscription envelope format, which uses large witness data pushes to store arbitrary content on-chain. The P2SH redeemScript push is exempted to avoid breaking existing P2SH transactions.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.h</div>
+          <pre><code>static constexpr unsigned int
+  MAX_SCRIPT_ELEMENT_SIZE_REDUCED = 256;</code></pre>
+          <div class="code-title">script/interpreter.cpp - EvalScript</div>
+          <pre><code>const unsigned int max_element_size =
+  (flags & SCRIPT_VERIFY_REDUCED_DATA)
+    ? MAX_SCRIPT_ELEMENT_SIZE_REDUCED
+    : MAX_SCRIPT_ELEMENT_SIZE;
+
+// In script evaluation:
+if (vchPushValue.size() > max_element_size)
+  return set_error(serror,
+    SCRIPT_ERR_PUSH_SIZE);</code></pre>
+          <div class="code-title">script/interpreter.cpp - Witness stack</div>
+          <pre><code>// In witness stack validation:
+for (const valtype& elem : stack) {
+  if (elem.size() > max_element_size)
+    return set_error(serror,
+      SCRIPT_ERR_PUSH_SIZE);
+}</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 3 -->
+  <section id="h3" class="alt">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">3</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Tapscript OP_IF/OP_NOTIF Ban</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Ordinals inscriptions use a specific pattern inside tapscript: an <code>OP_FALSE OP_IF ... OP_ENDIF</code> envelope. The data between OP_IF and OP_ENDIF is never executed but is committed to by the witness, storing arbitrary data on-chain. This is the core mechanism behind the Ordinals inscription protocol.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 bans <code>OP_IF</code> and <code>OP_NOTIF</code> entirely in tapscript. This eliminates the inscription envelope pattern at the consensus level. The ban only applies to tapscript (witness v1 script path spending) - legacy script and witness v0 are unaffected.</p>
+          <h3>What it catches</h3>
+          <p>All Ordinals-style inscriptions that use the OP_FALSE OP_IF envelope. This is the single most impactful heuristic, as the inscription envelope is the dominant data embedding method. Legitimate use of OP_IF in tapscript is limited - conditional payment logic can use other constructs or legacy script types.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.cpp - EvalScript</div>
+          <pre><code>// Inside OP_IF/OP_NOTIF handling,
+// after MINIMALIF check in tapscript:
+
+// REDUCED_DATA bans OP_IF/OP_NOTIF
+// entirely in tapscript; reuses
+// MINIMALIF error code as this is a
+// stricter form of the same restriction
+if (flags & SCRIPT_VERIFY_REDUCED_DATA) {
+  return set_error(serror,
+    SCRIPT_ERR_TAPSCRIPT_MINIMALIF);
+}</code></pre>
+          <div class="code-note">Only triggers in tapscript (SigVersion::TAPSCRIPT). Legacy and witness v0 scripts are unaffected.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 4 -->
+  <section id="h4">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">4</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Taproot Annex Ban</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>The taproot annex is a reserved field in the witness stack (prefixed with <code>0x50</code>) that is currently non-standard but valid at the consensus level. It provides an unrestricted space for arbitrary data embedding - any bytes can be placed in the annex and they are committed to by the transaction signature.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 makes the presence of a taproot annex a consensus failure. If the witness stack contains an annex (detected by the <code>0x50</code> prefix tag on the last stack element when spending taproot), the transaction is rejected.</p>
+          <h3>What it catches</h3>
+          <p>Any attempt to use the taproot annex for data storage. While the annex is currently non-standard in policy, it was available as a consensus-level data embedding vector. Closing it prevents future exploitation as a bypass for the other heuristics.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.cpp - VerifyWitnessProgram</div>
+          <pre><code>if (stack.size() >= 2
+    && !stack.back().empty()
+    && stack.back()[0] == ANNEX_TAG) {
+  // Drop annex (non-standard)
+  const valtype& annex =
+    SpanPopBack(stack);
+
+  if (flags & SCRIPT_VERIFY_REDUCED_DATA) {
+    return set_error(serror,
+      SCRIPT_ERR_PUSH_SIZE);
+  }
+
+  execdata.m_annex_hash =
+    (HashWriter{} << annex).GetSHA256();
+  execdata.m_annex_present = true;
+}</code></pre>
+          <div class="code-note">The annex is detected and rejected before any further processing. This closes a data vector that was consensus-valid but policy-non-standard.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 5 -->
+  <section id="h5" class="alt">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">5</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Taproot Tree Depth Limit</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Taproot allows up to 128 levels of Merkle tree depth in script-path spending. Each level adds 32 bytes to the control block. A deep tree can encode data in the tree structure itself - each branch commitment is a hash that can embed chosen content, and the control block (up to 4,129 bytes) carries these commitments.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 limits the taproot tree depth to <strong>7 levels</strong>, reducing the maximum control block from 4,129 bytes to 257 bytes. A depth of 7 supports up to 128 leaf scripts, which is more than sufficient for any legitimate multi-path spending policy.</p>
+          <h3>What it catches</h3>
+          <p>Data embedding via deep Merkle tree structures. Deep trees have no legitimate use case - even complex covenant proposals rarely exceed 4-5 levels. The limit also reduces the computational cost of validating taproot script-path spends.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.h</div>
+          <pre><code>static constexpr size_t
+  TAPROOT_CONTROL_MAX_NODE_COUNT_REDUCED
+    = 7;
+static constexpr size_t
+  TAPROOT_CONTROL_MAX_SIZE_REDUCED
+    = TAPROOT_CONTROL_BASE_SIZE
+    + TAPROOT_CONTROL_NODE_SIZE
+    * TAPROOT_CONTROL_MAX_NODE_COUNT_REDUCED;
+// = 33 + 32 * 7 = 257 bytes</code></pre>
+          <div class="code-title">script/interpreter.cpp</div>
+          <pre><code>const unsigned int max_control_size =
+  (flags & SCRIPT_VERIFY_REDUCED_DATA)
+    ? TAPROOT_CONTROL_MAX_SIZE_REDUCED
+    : TAPROOT_CONTROL_MAX_SIZE;
+
+if (control.size() < TAPROOT_CONTROL_BASE_SIZE
+    || control.size() > max_control_size
+    || ...) {
+  return set_error(serror,
+    SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE);
+}</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 6 -->
+  <section id="h6">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">6</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Upgradable Features Blocked</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Bitcoin reserves several "upgradable" features for future soft forks: unknown witness program versions (v2-v16), unknown taproot leaf versions, and OP_SUCCESS opcodes. Under normal rules, these are treated as "anyone-can-spend" at the consensus level (only blocked by relay policy). This makes them ideal data vectors - embed data in an output using an unknown witness version, and any miner can include the spending transaction.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 elevates three DISCOURAGE flags from policy to consensus:</p>
+          <ul>
+            <li><code>DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM</code> - blocks unknown witness versions</li>
+            <li><code>DISCOURAGE_UPGRADABLE_TAPROOT_VERSION</code> - blocks unknown taproot leaf versions</li>
+            <li><code>DISCOURAGE_OP_SUCCESS</code> - blocks OP_SUCCESS opcodes</li>
+          </ul>
+          <p>These are bundled as <code>REDUCED_DATA_MANDATORY_VERIFY_FLAGS</code> along with <code>SCRIPT_VERIFY_REDUCED_DATA</code>.</p>
+          <h3>What it catches</h3>
+          <p>Any attempt to use reserved upgrade paths for data embedding. Without this heuristic, an attacker could bypass all other restrictions by simply using witness version 2 or an OP_SUCCESS opcode. This is a critical defense-in-depth measure.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.h</div>
+          <pre><code>static constexpr unsigned int
+  REDUCED_DATA_MANDATORY_VERIFY_FLAGS{
+    0
+    | SCRIPT_VERIFY_REDUCED_DATA
+    | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM
+    | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION
+    | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS
+  };</code></pre>
+          <div class="code-title">validation.cpp - GetBlockScriptFlags</div>
+          <pre><code>if (DeploymentActiveAt(block_index,
+    chainman,
+    Consensus::DEPLOYMENT_REDUCED_DATA)) {
+  flags |=
+    REDUCED_DATA_MANDATORY_VERIFY_FLAGS;
+}</code></pre>
+          <div class="code-note">Previously, these flags were only enforced in relay policy. BIP-110 elevates them to consensus, blocking the use of reserved upgrade paths for data storage.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Heuristic 7 -->
+  <section id="h7" class="alt">
+    <div class="wrap">
+      <div class="heuristic-head">
+        <span class="heuristic-num">7</span>
+        <div>
+          <div class="kicker">Heuristic</div>
+          <h2>Pay-to-Anchor Empty Witness</h2>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="prose">
+          <h3>The attack</h3>
+          <p>Pay-to-Anchor (P2A) is a witness version 1 output type designed for fee-bumping via CPFP (child-pays-for-parent). Under normal rules, P2A outputs can be spent with any witness data. An attacker could embed data in the witness stack when spending a P2A output, using it as a data carrier.</p>
+          <h3>The defense</h3>
+          <p>BIP-110 requires that P2A outputs are spent with an <strong>empty witness stack</strong>. Since P2A is designed solely for fee-bumping (the output value is typically dust), there is no legitimate reason to include witness data.</p>
+          <h3>What it catches</h3>
+          <p>Data embedding via P2A witness stacks. While P2A is relatively new and not yet widely exploited for data embedding, this heuristic preemptively closes the vector.</p>
+        </div>
+        <div class="code-box">
+          <div class="code-title">script/interpreter.cpp - VerifyWitnessProgram</div>
+          <pre><code>// Before BIP-110:
+} else if (!is_p2sh
+    && CScript::IsPayToAnchor(
+         witversion, program)) {
+  return true;
+}
+
+// After BIP-110:
+} else if (stack.empty()
+    && !is_p2sh
+    && CScript::IsPayToAnchor(
+         witversion, program)) {
+  return true;
+}</code></pre>
+          <div class="code-note">The single addition of <code>stack.empty()</code> ensures P2A can only be spent with an empty witness. Any witness data causes the spend to fall through to the DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM check, which BIP-110 elevates to consensus.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Grandfather clause -->
+  <section id="grandfather">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Safety mechanism</div>
+        <h2>The Grandfather Clause</h2>
+      </div>
+      <div class="prose">
+        <p>All 7 heuristics include a critical safety mechanism: the <strong>UTXO height exemption</strong>. Inputs spending UTXOs created before the activation height are exempt from the new script verification rules. This means:</p>
+        <ul>
+          <li>No existing funds are affected - pre-activation UTXOs can always be spent</li>
+          <li>Pre-signed transactions remain valid</li>
+          <li>Only new transactions creating post-activation UTXOs must comply</li>
+        </ul>
+        <p>The exemption is implemented via per-input flag overrides in <code>ConnectBlock</code>. For each input, if the UTXO's creation height is before activation, <code>REDUCED_DATA_MANDATORY_VERIFY_FLAGS</code> is stripped from that input's verification flags.</p>
+      </div>
+      <div class="code-box" style="max-width: 720px;">
+        <div class="code-title">validation.cpp - ConnectBlock</div>
+        <pre><code>const auto reduced_data_start_height =
+  DeploymentActiveAt(*pindex, m_chainman,
+    Consensus::DEPLOYMENT_REDUCED_DATA)
+  ? m_chainman.m_versionbitscache.StateSinceHeight(
+      pindex->pprev, params.GetConsensus(),
+      Consensus::DEPLOYMENT_REDUCED_DATA)
+  : std::numeric_limits&lt;int&gt;::max();
+
+// Per-input exemption
+for (size_t j = 0; j < tx.vin.size(); j++) {
+  prevheights[j] =
+    view.AccessCoin(tx.vin[j].prevout).nHeight;
+  if (prevheights[j] < reduced_data_start_height) {
+    flags_per_input.resize(tx.vin.size(), flags);
+    flags_per_input[j] =
+      flags & ~REDUCED_DATA_MANDATORY_VERIFY_FLAGS;
+  }
+}</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Activation -->
+  <section id="activation" class="alt">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">Deployment</div>
+        <h2>Activation Mechanism</h2>
+      </div>
+      <div class="prose">
+        <p>BIP-110 uses a modified BIP9 deployment with three extensions to the standard versionbits state machine:</p>
+      </div>
+      <table class="param-table">
+        <thead><tr><th>Parameter</th><th>Value</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>bit</code></td><td>4</td><td>Version bit for miner signaling</td></tr>
+          <tr><td><code>nStartTime</code></td><td>Dec 1, 2025</td><td>When signaling can begin</td></tr>
+          <tr><td><code>threshold</code></td><td>1,109 / 2,016 (55%)</td><td>Lower than BIP9's 95% because rules are temporary</td></tr>
+          <tr><td><code>max_activation_height</code></td><td>965,664</td><td>Mandatory signaling deadline (~Sep 2026)</td></tr>
+          <tr><td><code>active_duration</code></td><td>52,416 blocks</td><td>Auto-expiry after ~1 year</td></tr>
+        </tbody>
+      </table>
+      <div class="prose" style="margin-top: 2rem;">
+        <p>The state machine adds an <code>EXPIRED</code> terminal state: after <code>active_duration</code> blocks past activation, the deployment deactivates automatically. If not renewed, the chain returns to previous rules.</p>
+        <p>Mandatory signaling enforces block version bit 4 for two retarget periods before <code>max_activation_height</code>. Blocks without the signal are rejected at the header level, before full block download.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sources -->
+  <section id="sources">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="kicker">References</div>
+        <h2>Sources</h2>
+      </div>
+      <ul class="source-list">
+        <li><a href="https://github.com/bitcoin/bips/blob/master/bip-0110.mediawiki">BIP-110 Full Text</a> - The specification</li>
+        <li><a href="https://github.com/bitcoinknots/bitcoin/pull/238">bitcoinknots/bitcoin PR #238</a> - Implementation (34 commits, 80 files)</li>
+        <li><a href="https://bitcoinknots.org/files/29.x/29.3.knots20260508/">Bitcoin Knots v29.3.knots20260508</a> - Release containing BIP-110</li>
+        <li><a href="https://blockspaceweekly.substack.com/">Bitcoin Block Space Weekly</a> - Renaud Cuny's analysis (99.95% accuracy, 0 false positives)</li>
+        <li><a href="https://bip110.org/">bip110.org</a> - Community hub with installation guides</li>
+        <li><a href="https://fork-talk.github.io/bip110-monitor/">BIP-110 Adoption Monitor</a> - Live signaling dashboard</li>
+        <li><a href="https://fork-talk.github.io/faq/forks/bip-110.html">Fork Talk FAQ: BIP-110</a> - General overview and common questions</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      <p>
+        <a href="https://fork-talk.github.io/">Fork Talk</a> -
+        <a href="https://fork-talk.github.io/faq/">FAQ</a> -
+        <a href="https://github.com/fork-talk/bip110">Source</a>
+      </p>
+      <p>Community effort. Code references from Bitcoin Knots v29.3.knots20260508. MIT License.</p>
+    </div>
+  </footer>
+
+</body>
+</html>
